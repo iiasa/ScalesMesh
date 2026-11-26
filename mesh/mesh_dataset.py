@@ -38,7 +38,11 @@ def denormalize(x: torch.Tensor, vmin: float, vmax: float) -> torch.Tensor:
 
 
 def make_key(path: Path) -> str:
-    """Key shared by matching tas/pr files: strip the variable prefix and time range."""
+    """Key shared by matching tas/pr files: strip the variable prefix and time range.
+
+    The table id (``Amon``/``mon``) stays in the key, so ``tas_mon_...`` only pairs
+    with ``pr_mon_...`` and ``tas_Amon_...`` only with ``pr_Amon_...``.
+    """
     name = TIME_RE.sub(".nc", path.name)  # drop trailing _YYYYMM-YYYYMM
     return re.sub(r"^(tas|pr)_", "", name)  # drop leading var_
 
@@ -276,18 +280,19 @@ def discover_experiment_files(
 ) -> list[str]:
     """List ``var`` NetCDF files of ``esm_name`` for the given experiments.
 
-    A file ``{var}_Amon_{esm_name}_...`` is kept if its name contains
-    ``{var}_Amon_{esm_name}_{experiment}`` for any entry of ``experiments`` (a prefix
-    match, so ``"ssp3"`` also matches ``ssp370``) and contains none of the ``excludes``
-    substrings. Experiments with no matching file are reported on stdout and skipped,
-    so an ESM lacking some experiment does not abort the run.
+    A file ``{var}_Amon_{esm_name}_...`` (or ``{var}_mon_{esm_name}_...``, as some ESMs
+    name them) is kept if its name contains ``{var}_Amon_{esm_name}_{experiment}`` for any
+    entry of ``experiments`` (a prefix match, so ``"ssp3"`` also matches ``ssp370``) and
+    contains none of the ``excludes`` substrings. Experiments with no matching file are
+    reported on stdout and skipped, so an ESM lacking some experiment does not abort the run.
     """
-    prefix = f"{var}_Amon_{esm_name}_"
+    prefix = rf"{re.escape(var)}_A?mon_{re.escape(esm_name)}_"
     candidates = sorted(f for f in Path(data_path).iterdir() if f.is_file() and not any(x in f.name for x in excludes))
 
     files: list[str] = []
     for exp in experiments:
-        matched = [f for f in candidates if f"{prefix}{exp}" in f.name]
+        pattern = re.compile(prefix + re.escape(exp))
+        matched = [f for f in candidates if pattern.search(f.name)]
         if not matched:
             print(f"[mesh_dataset] {esm_name}: no '{var}' files for experiment '{exp}' in {data_path}; skipping")
         files.extend(str(f.absolute()) for f in matched if str(f.absolute()) not in files)
