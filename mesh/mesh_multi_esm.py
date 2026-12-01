@@ -175,7 +175,7 @@ def train_multi_esm(
 
     start_epoch = 0
     if os.path.exists(checkpoint_path):
-        ckpt = torch.load(checkpoint_path)
+        ckpt = torch.load(checkpoint_path, map_location=device)
         cleaned = {k.replace("_orig_mod.", ""): v for k, v in ckpt["model_state_dict"].items()}
         (model._orig_mod if hasattr(model, "_orig_mod") else model).load_state_dict(cleaned)
         opt.load_state_dict(ckpt["optimizer_state_dict"])
@@ -258,6 +258,12 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--out-dir", type=str, default="outputs_MultiESM")
+    parser.add_argument(
+        "--resume",
+        type=str,
+        default=None,
+        help="Existing run dir (e.g. outputs_MultiESM/2026-11-20_10-00-00) to continue from its checkpoints/checkpoint_flow.pt",
+    )
     args = parser.parse_args()
 
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
@@ -320,10 +326,22 @@ def main() -> None:
         for e, t in tasks.items()
     }
 
-    run_dir = f"{args.out_dir}/{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
-    os.makedirs(f"{run_dir}/checkpoints", exist_ok=True)
-    checkpoint_path = f"{run_dir}/checkpoints/checkpoint_flow.pt"
-    if _is_main():
+    if args.resume:
+        run_dir = args.resume.rstrip("/")
+        checkpoint_path = f"{run_dir}/checkpoints/checkpoint_flow.pt"
+        if not os.path.exists(checkpoint_path):
+            raise FileNotFoundError(f"--resume: no checkpoint at {checkpoint_path}")
+        # The ESM embedding rows are indexed by id, so the ESM list order must not change.
+        with open(f"{run_dir}/config.json") as f:
+            saved_ids = json.load(f)["esm_ids"]
+        current_ids = {e: t["esm_id"] for e, t in tasks.items()}
+        if saved_ids != current_ids:
+            raise ValueError(f"--resume: ESM ids {current_ids} differ from the run's {saved_ids}; pass the same --esm-names")
+    else:
+        run_dir = f"{args.out_dir}/{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
+        os.makedirs(f"{run_dir}/checkpoints", exist_ok=True)
+        checkpoint_path = f"{run_dir}/checkpoints/checkpoint_flow.pt"
+    if _is_main() and not args.resume:
         with open(f"{run_dir}/config.json", "w") as f:
             json.dump(
                 {
